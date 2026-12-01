@@ -1,0 +1,19 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# .NET / Avalonia / WiX / Packaging
+bin/
+obj/
+publish/
+.vs/
+*.user
+*.suo
+*.deb
+*.msi
+*.so

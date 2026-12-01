@@ -1,0 +1,103 @@
+name: Build ScamStylus (.msi & .deb)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Core Unit Tests (.NET 10)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Test
+        run: dotnet test tests/ScamStylus.Core.Tests/ScamStylus.Core.Tests.csproj -c Release --verbosity normal
+
+  build-windows-msi:
+    name: Build Windows Host (.msi)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish ScamStylus Host (win-x64)
+        run: |
+          dotnet publish src/ScamStylus.Host.Windows/ScamStylus.Host.Windows.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -o publish/win-x64
+
+      - name: Build WiX MSI Installer
+        run: |
+          dotnet build packaging/windows/ScamStylus.Setup.wixproj `
+            -c Release `
+            -p:PublishDir=..\..\publish\win-x64
+
+      - name: Upload Windows MSI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScamStylus-Host-win-x64-msi
+          path: packaging/windows/bin/**/*.msi
+
+  build-linux-deb:
+    name: Build Linux Client .deb (${{ matrix.distro }})
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - distro: mint22-ubuntu2404
+            runner: ubuntu-24.04
+          - distro: mint21-ubuntu2204
+            runner: ubuntu-22.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Native Build Dependencies (FFmpeg & XInput2)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc \
+            pkg-config \
+            dpkg-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev \
+            libx11-dev \
+            libxi-dev
+
+      - name: Build Native Bridge & Package .deb
+        run: |
+          chmod +x packaging/linux/build-deb.sh packaging/linux/setup-usb-gadget.sh
+          ./packaging/linux/build-deb.sh
+          mv publish/scamstylus-client_1.0.0_amd64.deb "publish/scamstylus-client_1.0.0_${{ matrix.distro }}_amd64.deb"
+
+      - name: Upload Linux DEB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scamstylus-client-${{ matrix.distro }}-deb
+          path: publish/*.deb

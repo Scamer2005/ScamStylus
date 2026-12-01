@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ScamStylus Client (Tray Autostart)
+Comment=Startet ScamStylus Client minimiert im XFCE-System-Tray
+Exec=/usr/bin/scamstylus-client --minimized
+Icon=input-tablet
+Terminal=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=XFCE;LXDE;MATE;GNOME;KDE;

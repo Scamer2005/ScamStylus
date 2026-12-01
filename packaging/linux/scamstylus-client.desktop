@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ScamStylus Client
+GenericName=Graphics Tablet Client
+Comment=Verwandelt das Tablet in ein latenzarmes Grafiktablett fuer Windows
+Exec=/usr/bin/scamstylus-client
+Icon=input-tablet
+Terminal=false
+Categories=Graphics;Utility;
+StartupNotify=false

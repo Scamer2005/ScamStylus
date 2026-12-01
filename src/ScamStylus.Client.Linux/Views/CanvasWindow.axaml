@@ -1,0 +1,41 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ScamStylus.Client.Linux.Views.CanvasWindow"
+        Title="ScamStylus Client"
+        SystemDecorations="None"
+        WindowState="FullScreen"
+        Background="#000000"
+        Cursor="None">
+
+  <Grid Background="#000000">
+    <!-- Pure black #000000 surface is shown automatically when VideoSurface is hidden -->
+    <LayoutTransformControl x:Name="RotationHost"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+      <Image x:Name="VideoSurface"
+             Stretch="Uniform"
+             IsVisible="True" />
+    </LayoutTransformControl>
+
+    <!-- Non-intrusive corner HUD (auto-fades once connected & streaming) -->
+    <Border x:Name="StatusHud"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Margin="18"
+            Background="#CC18181B"
+            BorderBrush="#3F3F46"
+            BorderThickness="1"
+            CornerRadius="10"
+            Padding="14,10"
+            IsHitTestVisible="False">
+      <StackPanel Spacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Ellipse x:Name="HudDot" Width="10" Height="10" Fill="#F59E0B" VerticalAlignment="Center" />
+          <TextBlock x:Name="HudTitle" Text="ScamStylus Client" FontWeight="Bold" FontSize="14" Foreground="#F4F4F5" />
+        </StackPanel>
+        <TextBlock x:Name="HudSubtitle" Text="Suche ScamStylus Host im Netzwerk..." FontSize="12" Foreground="#A1A1AA" />
+        <TextBlock x:Name="HudHint" Text="Strg+Alt+F: Minimieren · Strg+Alt+T: Touch-Sperre · Strg+Alt+Q: Beenden" FontSize="11" Foreground="#71717A" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

@@ -1,0 +1,55 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ScamStylus Host"
+           Manufacturer="ScamStylus"
+           Version="1.0.0.0"
+           UpgradeCode="E9E8B8A1-4D2C-4F6B-9E12-8A7C3D5E9011"
+           Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="Eine neuere Version von ScamStylus Host ist bereits installiert." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ScamStylus" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="ScamStylus" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)\**">
+        <Exclude Files="$(var.PublishDir)\ScamStylus.Host.exe" />
+      </Files>
+      <Component Id="MainExecutable" Guid="B3B45A1C-82F4-4B99-9A2E-4C12D67A1002">
+        <File Id="ScamStylusHostExe" Source="$(var.PublishDir)\ScamStylus.Host.exe" KeyPath="yes" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="ScamStylusHost"
+                       Value="&quot;[INSTALLFOLDER]ScamStylus.Host.exe&quot; --minimized"
+                       Type="string" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="A7D21E90-3C14-4A77-B122-9F8E5C4D2003">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="ScamStylus Host"
+                  Description="ScamStylus Windows Grafiktablett-Host"
+                  Target="[INSTALLFOLDER]ScamStylus.Host.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\ScamStylus\Host"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="ScamStylus Host" Level="1">
+      <ComponentGroupRef Id="ProductFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

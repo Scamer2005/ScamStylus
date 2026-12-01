@@ -1,0 +1,2 @@
+# Allow desktop users in group 'input' / active console session (uaccess) to read stylus evdev and grab touchscreens
+KERNEL=="event*", SUBSYSTEM=="input", MODE="0660", GROUP="input", TAG+="uaccess"

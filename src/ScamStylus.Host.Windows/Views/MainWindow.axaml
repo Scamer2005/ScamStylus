@@ -1,0 +1,257 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ScamStylus.Host.Windows.ViewModels"
+        x:Class="ScamStylus.Host.Windows.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="ScamStylus Host"
+        Width="780"
+        Height="720"
+        MinWidth="700"
+        MinHeight="640"
+        Background="#18181B"
+        Foreground="#F4F4F5"
+        WindowStartupLocation="CenterScreen">
+
+  <Window.Styles>
+    <Style Selector="Border.Card">
+      <Setter Property="Background" Value="#27272A" />
+      <Setter Property="BorderBrush" Value="#3F3F46" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="18" />
+    </Style>
+    <Style Selector="TextBlock.CardTitle">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+    </Style>
+    <Style Selector="TextBlock.SubtleLabel">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+    </Style>
+    <Style Selector="ToggleButton.Segmented">
+      <Setter Property="Background" Value="#18181B" />
+      <Setter Property="Foreground" Value="#D4D4D8" />
+      <Setter Property="BorderBrush" Value="#3F3F46" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.Segmented:checked">
+      <Setter Property="Background" Value="#0C4A6E" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="Foreground" Value="#38BDF8" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Styles>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24" Spacing="16">
+
+      <!-- App Title Row -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="2">
+          <TextBlock Text="ScamStylus Host" FontSize="22" FontWeight="Bold" Foreground="#F4F4F5" />
+          <TextBlock Text="Windows Grafiktablett-Steuerung · Windows Ink (PT_PEN)" Classes="SubtleLabel" />
+        </StackPanel>
+        <Border Grid.Column="1"
+                Background="#27272A"
+                BorderBrush="#3F3F46"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="12,6"
+                VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Ellipse Width="10" Height="10" VerticalAlignment="Center" Fill="{Binding StatusBadgeColor}" />
+            <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Warning Banner (UIPI / udev) -->
+      <Border IsVisible="{Binding HasWarning}"
+              Background="#451A03"
+              BorderBrush="#F59E0B"
+              BorderThickness="1"
+              CornerRadius="10"
+              Padding="14,10">
+        <TextBlock Text="{Binding WarningMessage}"
+                   Foreground="#FDE68A"
+                   TextWrapping="Wrap"
+                   FontSize="12" />
+      </Border>
+
+      <!-- 1. Status-Header Karte -->
+      <Border Classes="Card">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Verbindungsstatus" Classes="CardTitle" />
+            <TextBlock Grid.Column="1" Text="{Binding PeerLabel}" Classes="SubtleLabel" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="12">
+            <Border Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Verbindungsart" Classes="SubtleLabel" />
+                <TextBlock Text="{Binding TransportLabel}" FontWeight="SemiBold" Foreground="#38BDF8" FontSize="13" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Ping / Latenz" Classes="SubtleLabel" />
+                <TextBlock Text="{Binding LatencyLabel}" FontWeight="SemiBold" Foreground="#F4F4F5" FontSize="13" />
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Auflösung" Classes="SubtleLabel" />
+                <TextBlock Text="{Binding ResolutionLabel}" FontWeight="SemiBold" Foreground="#F4F4F5" FontSize="13" />
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="3" Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Stream" Classes="SubtleLabel" />
+                <TextBlock Text="{Binding FpsStatsLabel}" FontWeight="SemiBold" Foreground="#F4F4F5" FontSize="13" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- 2. Display- & Modus-Steuerung -->
+      <Border Classes="Card">
+        <StackPanel Spacing="16">
+          <TextBlock Text="Display- &amp; Modus-Steuerung" Classes="CardTitle" />
+
+          <!-- Prominenter Modus-Umschalter -->
+          <StackPanel Spacing="6">
+            <TextBlock Text="Betriebsmodus" Classes="SubtleLabel" />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+              <ToggleButton Classes="Segmented"
+                            IsChecked="{Binding IsMirrorMode}"
+                            HorizontalAlignment="Stretch">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="Display-Modus (Spiegeln)" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Text="Hardware H.264 Stream aktiv" FontSize="11" Foreground="#A1A1AA" HorizontalAlignment="Center" />
+                </StackPanel>
+              </ToggleButton>
+
+              <ToggleButton Grid.Column="1"
+                            Classes="Segmented"
+                            IsChecked="{Binding IsBlackScreenMode}"
+                            HorizontalAlignment="Stretch">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="Black-Screen-Modus (Nur Eingabe)" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Text="Video pausiert · Tablet #000000 · Akku sparen" FontSize="11" Foreground="#A1A1AA" HorizontalAlignment="Center" />
+                </StackPanel>
+              </ToggleButton>
+            </Grid>
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Spacing="6">
+              <TextBlock Text="Quell-Monitor" Classes="SubtleLabel" />
+              <ComboBox ItemsSource="{Binding Monitors}"
+                        SelectedIndex="{Binding SelectedMonitorIndex}"
+                        HorizontalAlignment="Stretch"
+                        Background="#18181B"
+                        BorderBrush="#3F3F46">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding DisplayLabel}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+
+            <Button Grid.Column="1"
+                    Content="Monitore neu laden"
+                    Click="OnRefreshMonitorsClick"
+                    VerticalAlignment="Bottom"
+                    Background="#18181B"
+                    BorderBrush="#3F3F46"
+                    BorderThickness="1"
+                    Padding="12,8"
+                    CornerRadius="8" />
+          </Grid>
+
+          <StackPanel Spacing="6">
+            <TextBlock Text="Rotation" Classes="SubtleLabel" />
+            <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
+              <ToggleButton Classes="Segmented" Content="0°" IsChecked="{Binding IsRot0}" HorizontalAlignment="Stretch" />
+              <ToggleButton Grid.Column="1" Classes="Segmented" Content="90°" IsChecked="{Binding IsRot90}" HorizontalAlignment="Stretch" />
+              <ToggleButton Grid.Column="2" Classes="Segmented" Content="180°" IsChecked="{Binding IsRot180}" HorizontalAlignment="Stretch" />
+              <ToggleButton Grid.Column="3" Classes="Segmented" Content="270°" IsChecked="{Binding IsRot270}" HorizontalAlignment="Stretch" />
+            </Grid>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- 3. Performance & Stift-Einstellungen -->
+      <Border Classes="Card">
+        <StackPanel Spacing="16">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Performance &amp; Stift-Einstellungen" Classes="CardTitle" />
+            <TextBlock Grid.Column="1" Text="{Binding TouchLockLabel}" Classes="SubtleLabel" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="20">
+            <StackPanel Spacing="4">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Video-Bitrate" Classes="SubtleLabel" />
+                <TextBlock Grid.Column="1" Text="{Binding BitrateLabel}" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="12" />
+              </Grid>
+              <Slider Minimum="2" Maximum="50" Value="{Binding BitrateMbps}" TickFrequency="2" IsSnapToTickEnabled="True" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="4">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Ziel-Bildrate" Classes="SubtleLabel" />
+                <TextBlock Grid.Column="1" Text="{Binding TargetFpsLabel}" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="12" />
+              </Grid>
+              <Slider Minimum="30" Maximum="120" Value="{Binding TargetFps}" TickFrequency="15" IsSnapToTickEnabled="True" />
+            </StackPanel>
+          </Grid>
+
+          <CheckBox IsChecked="{Binding ScaleToTabletResolution}"
+                    Content="Auf Tablet-Auflösung skalieren (WLAN-Turbo: reduziert Bandbreite &amp; Latenz)"
+                    Foreground="#D4D4D8"
+                    FontSize="12" />
+
+          <!-- Live Druckstufe -->
+          <Border Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="10" Padding="14">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Erkannte Stift-Druckstufe (Live)" FontSize="13" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding PressureText}" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="13" />
+              </Grid>
+
+              <ProgressBar Minimum="0"
+                           Maximum="100"
+                           Value="{Binding PressurePercent}"
+                           Height="10"
+                           CornerRadius="5"
+                           Foreground="#38BDF8"
+                           Background="#27272A" />
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding PenStateText}" Classes="SubtleLabel" />
+                <TextBlock Grid.Column="1" Text="{Binding TiltText}" Classes="SubtleLabel" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+            <TextBlock Text="{Binding EncoderBackendLabel, StringFormat='Encoder: {0}'}" Classes="SubtleLabel" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding DecoderBackendLabel, StringFormat='Client-Decoder: {0}'}" Classes="SubtleLabel" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</Window>
