@@ -22,11 +22,14 @@
       </Files>
       <Component Id="MainExecutable" Guid="B3B45A1C-82F4-4B99-9A2E-4C12D67A1002">
         <File Id="ScamStylusHostExe" Source="$(var.PublishDir)\ScamStylus.Host.exe" KeyPath="yes" />
-        <RegistryValue Root="HKCU"
+      </Component>
+      <Component Id="AutostartEntry" Guid="D9F1C4E2-6B8A-43E1-9C54-7E2A1B3D4004">
+        <RegistryValue Root="HKLM"
                        Key="Software\Microsoft\Windows\CurrentVersion\Run"
                        Name="ScamStylusHost"
                        Value="&quot;[INSTALLFOLDER]ScamStylus.Host.exe&quot; --minimized"
-                       Type="string" />
+                       Type="string"
+                       KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
