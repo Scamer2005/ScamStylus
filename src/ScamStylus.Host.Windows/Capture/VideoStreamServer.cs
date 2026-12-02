@@ -37,6 +37,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
     private int _clientHeight;
     private bool _reinitRequired = true;
     private uint _frameSeq;
+    private ID3D11Device? _encoderDevice;
 
     public int StreamWidth => _capturer.Width > 0 ? _capturer.Width : _activeMonitor.Width;
     public int StreamHeight => _capturer.Height > 0 ? _capturer.Height : _activeMonitor.Height;
@@ -135,6 +136,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
                 TcpClient client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 SocketTuningHelper.ConfigureLowLatencyVideoTcp(client.Client, bufferBytes: 65536);
                 client.SendTimeout = 2000;
+                _logger.LogInformation("Video client connected from {Remote}.", client.Client.RemoteEndPoint);
 
                 await ReplaceActiveClientAsync(client, ct).ConfigureAwait(false);
             }
@@ -225,6 +227,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
         var sw = Stopwatch.StartNew();
         long statsWindowStartMs = sw.ElapsedMilliseconds;
         long lastEncodedFrameMs = 0;
+        bool sentFirstFrame = false;
         int framesInWindow = 0;
         long bytesInWindow = 0;
         bool sentPausedMarker = false;
@@ -255,6 +258,8 @@ public sealed class VideoStreamServer : IAsyncDisposable
                     {
                         _encoder.Dispose();
                         _capturer.Dispose();
+                        _encoderDevice = null;
+                        sentFirstFrame = false;
                         writer.TryWrite((new VideoFrameHeader
                         {
                             FrameType = VideoFrameType.StreamPaused,
@@ -274,7 +279,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
 
                 sentPausedMarker = false;
 
-                if (needsReinit || !_encoder.IsInitialized)
+                if (needsReinit || !_encoder.IsInitialized || !ReferenceEquals(_encoderDevice, _capturer.Device))
                 {
                     (int streamW, int streamH) = StylusCoordinateMapper.ComputeScaledStreamSize(
                         monitor.Width, monitor.Height, clientW, clientH, settings.ScaleToTabletResolution);
@@ -285,8 +290,10 @@ public sealed class VideoStreamServer : IAsyncDisposable
                         await Task.Delay(500, ct).ConfigureAwait(false);
                         continue;
                     }
+                    _encoderDevice = _capturer.Device;
                     _encoder.RequestKeyframe();
                     lastEncodedFrameMs = 0;
+                    sentFirstFrame = false;
                 }
 
                 long frameStartMs = sw.ElapsedMilliseconds;
@@ -294,8 +301,8 @@ public sealed class VideoStreamServer : IAsyncDisposable
 
                 if (_capturer.TryCaptureNv12Frame(targetIntervalMs, out ID3D11Texture2D? nv12Tex, out bool isNewFrame))
                 {
-                    // Save Wi-Fi airtime: skip identical static desktop frames unless 750ms idle refresh is due
-                    bool shouldEncode = isNewFrame || (frameStartMs - lastEncodedFrameMs >= 750);
+                    // Always encode first frame immediately even on an idle desktop; thereafter skip static frames up to 750ms
+                    bool shouldEncode = !sentFirstFrame || isNewFrame || (frameStartMs - lastEncodedFrameMs >= 750);
                     if (shouldEncode)
                     {
                         EncodedH264Frame? encoded = _encoder.EncodeFrame(nv12Tex, () => _capturer.CopyNv12ToCpuBuffer());
@@ -312,6 +319,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
 
                             writer.TryWrite((header, frame.AnnexBData));
                             lastEncodedFrameMs = frameStartMs;
+                            sentFirstFrame = true;
                             framesInWindow++;
                             bytesInWindow += frame.AnnexBData.Length;
                         }

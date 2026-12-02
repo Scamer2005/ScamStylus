@@ -29,12 +29,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private int _bitrateMbps = 12;
     private int _targetFps = 60;
     private bool _scaleToTabletResolution = true;
+    private bool _allowTouchAsStylus;
 
     private double _pressurePercent;
     private string _pressureText = "0 % (0 / 1024)";
     private string _penStateText = "Außer Reichweite";
     private string _tiltText = "X: 0°  Y: 0°";
     private bool _isTouchLocked;
+    private bool _isTouchAsStylusActive;
 
     public ObservableCollection<MonitorInfo> Monitors { get; } = new();
 
@@ -151,12 +153,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public bool AllowTouchAsStylus
+    {
+        get => _allowTouchAsStylus;
+        set
+        {
+            if (SetField(ref _allowTouchAsStylus, value) && !_suppressUpdates)
+            {
+                PushSettings();
+            }
+        }
+    }
+
     public double PressurePercent { get => _pressurePercent; private set => SetField(ref _pressurePercent, value); }
     public string PressureText { get => _pressureText; private set => SetField(ref _pressureText, value); }
     public string PenStateText { get => _penStateText; private set => SetField(ref _penStateText, value); }
     public string TiltText { get => _tiltText; private set => SetField(ref _tiltText, value); }
     public bool IsTouchLocked { get => _isTouchLocked; private set { if (SetField(ref _isTouchLocked, value)) OnPropertyChanged(nameof(TouchLockLabel)); } }
-    public string TouchLockLabel => IsTouchLocked ? "Touch-Sperre aktiv" : "Touch-Sperre inaktiv";
+    public bool IsTouchAsStylusActive { get => _isTouchAsStylusActive; private set { if (SetField(ref _isTouchAsStylusActive, value)) OnPropertyChanged(nameof(TouchLockLabel)); } }
+    public string TouchLockLabel => IsTouchAsStylusActive
+        ? "Touch aktiv (als Stift)"
+        : IsTouchLocked
+            ? "Touch-Sperre aktiv"
+            : "Touch-Sperre inaktiv";
 
     public void RefreshMonitorsList()
     {
@@ -179,6 +198,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void SetRotation(DisplayRotation rotation) => Rotation = rotation;
     public void SetMode(DisplayStreamMode mode) => Mode = mode;
+    public void ToggleTouchAsStylus() => AllowTouchAsStylus = !AllowTouchAsStylus;
 
     private void PushSettings()
     {
@@ -190,6 +210,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             TargetFps = TargetFps,
             BitrateMbps = BitrateMbps,
             ScaleToTabletResolution = ScaleToTabletResolution,
+            AllowTouchAsStylus = AllowTouchAsStylus,
             PreferUsbTransport = true
         });
     }
@@ -246,6 +267,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
                     ? "Stift schwebt (Hover)"
                     : "Außer Reichweite";
             IsTouchLocked = metrics.IsTouchLocked;
+            IsTouchAsStylusActive = metrics.IsTouchAsStylusActive;
+            if (metrics.State == ConnectionState.Connected && _allowTouchAsStylus != metrics.IsTouchAsStylusActive)
+            {
+                _suppressUpdates = true;
+                try
+                {
+                    AllowTouchAsStylus = metrics.IsTouchAsStylusActive;
+                }
+                finally
+                {
+                    _suppressUpdates = false;
+                }
+            }
         });
     }
 

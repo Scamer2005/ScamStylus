@@ -40,6 +40,7 @@ public sealed record HostSettings
     public int TargetFps { get; init; } = 60;
     public int BitrateMbps { get; init; } = 12;
     public bool ScaleToTabletResolution { get; init; } = true;
+    public bool AllowTouchAsStylus { get; init; }
     public bool PreferUsbTransport { get; init; } = true;
     public bool StartMinimizedToTray { get; init; }
 }
@@ -63,6 +64,7 @@ public sealed record SessionMetrics
     public bool IsPenInRange { get; init; }
     public bool IsPenInContact { get; init; }
     public bool IsTouchLocked { get; init; }
+    public bool IsTouchAsStylusActive { get; init; }
     public string EncoderBackend { get; init; } = "-";
     public string DecoderBackend { get; init; } = "-";
     public string? WarningMessage { get; init; }

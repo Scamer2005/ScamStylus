@@ -18,6 +18,7 @@ public sealed record ClientUiState(
     DisplayStreamMode StreamMode,
     DisplayRotation Rotation,
     bool IsTouchLocked,
+    bool IsTouchAsStylusActive,
     bool UsingEvdevStylus,
     double LatencyMs,
     string DecoderBackend);
@@ -33,13 +34,15 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     private readonly FfmpegVaapiDecoder _decoder;
 
     private readonly ConcurrentDictionary<IPAddress, DiscoveredHost> _discoveredHosts = new();
-    private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
 
     private EvdevScanResult _scanResult = new(null, null, false);
     private StylusCapabilities _capabilities = new();
     private CancellationTokenSource? _cts;
     private Task? _connectionManagerTask;
     private TcpControlChannel? _controlChannel;
+    private TaskCompletionSource<bool>? _helloAckTcs;
+    private CancellationTokenSource? _videoCts;
     private TcpClient? _videoClient;
     private Task? _videoReceiveTask;
 
@@ -51,8 +54,9 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     private double _latencyMs;
     private bool _canvasActive = true;
     private bool _manualTouchUnlock;
+    private bool _allowTouchAsStylus;
     private bool _usingEvdev;
-    private uint _fallbackSeq;
+    private uint _stylusSeq;
     private StylusButtonFlags _lastSentStylusFlags;
     private int _screenW = 1920;
     private int _screenH = 1080;
@@ -61,6 +65,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     public event Action<DecodedFrame>? FrameDecoded;
 
     public bool IsUsingEvdevStylus => _usingEvdev;
+    public bool IsTouchAsStylusActive => _allowTouchAsStylus && _canvasActive;
 
     public ClientSessionCoordinator(ILoggerFactory loggerFactory)
     {
@@ -118,7 +123,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             _logger.LogInformation("Using Avalonia pointer input fallback (evdev device unavailable or permission denied).");
         }
 
-        ApplyTouchLockPolicy();
+        ApplyTouchPolicy();
         _discovery.StartClientScanner();
         _connectionManagerTask = Task.Run(() => ConnectionManagerLoopAsync(_cts.Token));
         PublishState();
@@ -127,14 +132,29 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     public void SetCanvasActive(bool active)
     {
         _canvasActive = active;
-        ApplyTouchLockPolicy();
+        ApplyTouchPolicy();
+        _ = SendClientStatusAsync();
         PublishState();
     }
 
     public void ToggleManualTouchLock()
     {
         _manualTouchUnlock = !_manualTouchUnlock;
-        ApplyTouchLockPolicy();
+        ApplyTouchPolicy();
+        _ = SendClientStatusAsync();
+        PublishState();
+    }
+
+    public void ToggleTouchAsStylus()
+    {
+        _allowTouchAsStylus = !_allowTouchAsStylus;
+        if (_allowTouchAsStylus)
+        {
+            _manualTouchUnlock = false;
+        }
+
+        ApplyTouchPolicy();
+        _ = SendTouchModeToHostAsync(_allowTouchAsStylus);
         _ = SendClientStatusAsync();
         PublishState();
     }
@@ -145,15 +165,28 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
         float pressure,
         float tiltX,
         float tiltY,
-        StylusButtonFlags flags)
+        StylusButtonFlags flags,
+        bool isTouchInput = false)
     {
-        if (_usingEvdev || _state != ConnectionState.Connected)
+        if (_state != ConnectionState.Connected || !_canvasActive)
+        {
+            return;
+        }
+
+        if (isTouchInput)
+        {
+            if (!_allowTouchAsStylus)
+            {
+                return;
+            }
+        }
+        else if (_usingEvdev)
         {
             return;
         }
 
         long nowUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
-        uint seq = Interlocked.Increment(ref _fallbackSeq);
+        uint seq = Interlocked.Increment(ref _stylusSeq);
         bool stateEdge = flags != _lastSentStylusFlags;
         _lastSentStylusFlags = flags;
         _stylusTransport.SendPacket(
@@ -161,9 +194,12 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             duplicateForWlanReliability: stateEdge);
     }
 
-    private void ApplyTouchLockPolicy()
+    private void ApplyTouchPolicy()
     {
-        bool shouldLock = _canvasActive && !_manualTouchUnlock;
+        _evdevStylusReader.ForwardTouchAsStylus = _allowTouchAsStylus && _canvasActive;
+
+        // Touch is locked ONLY when canvas is active, user hasn't manually unlocked it, and Touch-as-Stylus is OFF
+        bool shouldLock = _canvasActive && !_manualTouchUnlock && !_allowTouchAsStylus;
         if (shouldLock)
         {
             _touchLock.LockTouchscreen(_scanResult.TouchDevice);
@@ -178,9 +214,10 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     {
         if (_state == ConnectionState.Connected && _canvasActive)
         {
-            bool stateEdge = sample.Flags != _lastSentStylusFlags;
-            _lastSentStylusFlags = sample.Flags;
-            _stylusTransport.SendPacket(sample, duplicateForWlanReliability: stateEdge);
+            StylusPacket orderedSample = sample with { Sequence = Interlocked.Increment(ref _stylusSeq) };
+            bool stateEdge = orderedSample.Flags != _lastSentStylusFlags;
+            _lastSentStylusFlags = orderedSample.Flags;
+            _stylusTransport.SendPacket(orderedSample, duplicateForWlanReliability: stateEdge);
         }
     }
 
@@ -195,7 +232,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
         {
             try
             {
-                if (_state != ConnectionState.Connected)
+                if (_state is ConnectionState.Disconnected or ConnectionState.Discovering)
                 {
                     DiscoveredHost? best = SelectBestHost();
                     if (best is not null)
@@ -203,7 +240,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                         await TryConnectToHostAsync(best, ct).ConfigureAwait(false);
                     }
                 }
-                else if (_controlChannel is { IsConnected: true })
+                else if (_state == ConnectionState.Connected && _controlChannel is { IsConnected: true })
                 {
                     await _controlChannel.SendAsync(
                         ControlEnvelope.Create(ControlMessageType.Heartbeat, new HeartbeatPayload()), ct)
@@ -218,7 +255,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Client connection manager tick error.");
+                _logger.LogWarning(ex, "Client connection manager tick error.");
                 await Task.Delay(1000, ct).ConfigureAwait(false);
             }
         }
@@ -236,13 +273,28 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
 
     private async Task TryConnectToHostAsync(DiscoveredHost host, CancellationToken ct)
     {
-        if (!await _connectGate.WaitAsync(0, ct).ConfigureAwait(false))
+        if (!await _sessionGate.WaitAsync(0, ct).ConfigureAwait(false))
         {
             return;
         }
 
+        TcpControlChannel? channel = null;
+        bool handshakeCompleted = false;
+
         try
         {
+            if (_state is ConnectionState.Connected or ConnectionState.Connecting)
+            {
+                return;
+            }
+
+            if (_controlChannel is not null)
+            {
+                TcpControlChannel old = _controlChannel;
+                _controlChannel = null;
+                await old.DisposeAsync().ConfigureAwait(false);
+            }
+
             _state = ConnectionState.Connecting;
             _statusMessage = $"Verbinde mit {host.HostName} ({host.Address})...";
             PublishState();
@@ -253,11 +305,18 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
 
             await tcp.ConnectAsync(host.Address, host.ControlPort, timeoutCts.Token).ConfigureAwait(false);
 
-            var channel = new TcpControlChannel(tcp, _loggerFactory.CreateLogger<TcpControlChannel>());
+            channel = new TcpControlChannel(tcp, _loggerFactory.CreateLogger<TcpControlChannel>());
+            var helloAckTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _helloAckTcs = helloAckTcs;
             _controlChannel = channel;
 
             channel.MessageReceived += env => HandleControlMessage(host.Address, env);
-            channel.Disconnected += _ex => _ = DisconnectCurrentSessionAsync("Verbindung zum Host getrennt.");
+            channel.Disconnected += ex =>
+            {
+                _logger.LogInformation(ex, "Control channel disconnected from host {Host}.", host.Address);
+                helloAckTcs.TrySetResult(false);
+                _ = DisconnectCurrentSessionAsync("Verbindung zum Host getrennt.", channel);
+            };
             channel.StartReceiveLoop();
 
             var hello = new ClientHelloPayload
@@ -270,16 +329,31 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                 ClientStylusPort = _stylusTransport.LocalPort
             };
 
-            await channel.SendAsync(ControlEnvelope.Create(ControlMessageType.Hello, hello), ct).ConfigureAwait(false);
+            await channel.SendAsync(ControlEnvelope.Create(ControlMessageType.Hello, hello), timeoutCts.Token).ConfigureAwait(false);
+
+            using var ackTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            ackTimeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
+            using CancellationTokenRegistration reg = ackTimeoutCts.Token.Register(() => helloAckTcs.TrySetResult(false));
+
+            handshakeCompleted = await helloAckTcs.Task.ConfigureAwait(false);
+            if (!handshakeCompleted)
+            {
+                _logger.LogWarning("Did not receive HelloAck from {Host} within timeout; resetting session.", host.Address);
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed connecting to {Host}", host.Address);
-            await DisconnectCurrentSessionAsync("Suche ScamStylus Host im Netzwerk...").ConfigureAwait(false);
+            _logger.LogWarning(ex, "Failed connecting to {Host}:{Port}", host.Address, host.ControlPort);
         }
         finally
         {
-            _connectGate.Release();
+            _helloAckTcs = null;
+            _sessionGate.Release();
+        }
+
+        if (!handshakeCompleted && !ct.IsCancellationRequested)
+        {
+            await DisconnectCurrentSessionAsync("Suche ScamStylus Host im Netzwerk...", channel).ConfigureAwait(false);
         }
     }
 
@@ -295,12 +369,15 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                     _transport = UdpDiscoveryService.ResolveTransportForRemoteIp(hostAddress);
                     _mode = ack.ActiveSettings.Mode;
                     _rotation = ack.ActiveSettings.Rotation;
+                    _allowTouchAsStylus = ack.ActiveSettings.AllowTouchAsStylus;
                     _statusMessage = $"Verbunden mit {ack.HostName}";
 
+                    ApplyTouchPolicy();
                     _stylusTransport.SetRemoteEndpoint(new IPEndPoint(hostAddress, ack.HostStylusPort));
                     StartVideoReceiver(hostAddress, ack.HostVideoPort);
                     _ = SendClientStatusAsync();
                     PublishState();
+                    _helloAckTcs?.TrySetResult(true);
                 }
                 break;
 
@@ -312,6 +389,10 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                                             cfg.Settings.Mode == DisplayStreamMode.MirrorDisplay;
                     _mode = cfg.Settings.Mode;
                     _rotation = cfg.Settings.Rotation;
+                    _allowTouchAsStylus = cfg.Settings.AllowTouchAsStylus;
+
+                    ApplyTouchPolicy();
+                    _ = SendClientStatusAsync();
 
                     if (resumedFromBlack && _controlChannel is { IsConnected: true })
                     {
@@ -324,7 +405,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                 break;
 
             case ControlMessageType.Goodbye:
-                _ = DisconnectCurrentSessionAsync("Host wurde beendet.");
+                _ = DisconnectCurrentSessionAsync("Host wurde beendet.", _controlChannel);
                 break;
         }
     }
@@ -332,62 +413,109 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     private void StartVideoReceiver(IPAddress hostAddress, int videoPort)
     {
         StopVideoReceiver();
-        CancellationToken ct = _cts?.Token ?? CancellationToken.None;
+        CancellationToken baseCt = _cts?.Token ?? CancellationToken.None;
+        _videoCts = CancellationTokenSource.CreateLinkedTokenSource(baseCt);
+        CancellationToken ct = _videoCts.Token;
         _videoReceiveTask = Task.Run(() => VideoReceiveLoopAsync(hostAddress, videoPort, ct), ct);
     }
 
     private async Task VideoReceiveLoopAsync(IPAddress hostAddress, int videoPort, CancellationToken ct)
     {
-        try
+        while (!ct.IsCancellationRequested && _state == ConnectionState.Connected)
         {
-            var client = new TcpClient();
-            _videoClient = client;
-            await client.ConnectAsync(hostAddress, videoPort, ct).ConfigureAwait(false);
-            SocketTuningHelper.ConfigureLowLatencyVideoTcp(client.Client, bufferBytes: 65536);
-            NetworkStream stream = client.GetStream();
-
-            while (!ct.IsCancellationRequested && _state == ConnectionState.Connected)
+            TcpClient? client = null;
+            try
             {
-                (VideoFrameHeader Header, byte[] Payload)? frame =
-                    await VideoStreamFraming.ReadFrameAsync(stream, ct).ConfigureAwait(false);
+                client = new TcpClient();
+                _videoClient = client;
 
-                SocketTuningHelper.RefreshLinuxTcpQuickAck(client.Client);
+                using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+                await client.ConnectAsync(hostAddress, videoPort, connectTimeout.Token).ConfigureAwait(false);
 
-                if (frame is null)
+                SocketTuningHelper.ConfigureLowLatencyVideoTcp(client.Client, bufferBytes: 65536);
+                _logger.LogInformation("Connected to video stream {Host}:{Port}.", hostAddress, videoPort);
+                NetworkStream stream = client.GetStream();
+
+                while (!ct.IsCancellationRequested && _state == ConnectionState.Connected)
                 {
-                    break;
-                }
+                    (VideoFrameHeader Header, byte[] Payload)? frame =
+                        await VideoStreamFraming.ReadFrameAsync(stream, ct).ConfigureAwait(false);
 
-                VideoFrameHeader header = frame.Value.Header;
-                _rotation = header.Rotation;
+                    SocketTuningHelper.RefreshLinuxTcpQuickAck(client.Client);
 
-                if (header.FrameType == VideoFrameType.StreamPaused)
-                {
-                    _mode = DisplayStreamMode.BlackScreenInputOnly;
-                    PublishState();
-                    continue;
-                }
+                    if (frame is null)
+                    {
+                        break;
+                    }
 
-                if (_mode != DisplayStreamMode.BlackScreenInputOnly)
-                {
-                    _decoder.DecodeAccessUnit(frame.Value.Payload, header.Width, header.Height);
+                    VideoFrameHeader header = frame.Value.Header;
+                    _rotation = header.Rotation;
+
+                    if (header.FrameType == VideoFrameType.StreamPaused)
+                    {
+                        _mode = DisplayStreamMode.BlackScreenInputOnly;
+                        PublishState();
+                        continue;
+                    }
+
+                    if (_mode != DisplayStreamMode.BlackScreenInputOnly)
+                    {
+                        _decoder.DecodeAccessUnit(frame.Value.Payload, header.Width, header.Height);
+                    }
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal close
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Video receive loop terminated.");
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Video receive connection to {Host}:{Port} failed or closed; retrying...", hostAddress, videoPort);
+            }
+            finally
+            {
+                try { client?.Close(); } catch { /* ignore */ }
+                if (ReferenceEquals(_videoClient, client))
+                {
+                    _videoClient = null;
+                }
+            }
+
+            if (!ct.IsCancellationRequested && _state == ConnectionState.Connected)
+            {
+                try { await Task.Delay(500, ct).ConfigureAwait(false); } catch { break; }
+            }
         }
     }
 
     private void StopVideoReceiver()
     {
+        try { _videoCts?.Cancel(); } catch { /* ignore */ }
         try { _videoClient?.Close(); } catch { /* ignore */ }
         _videoClient = null;
+        _videoCts?.Dispose();
+        _videoCts = null;
+    }
+
+    private async Task SendTouchModeToHostAsync(bool enabled)
+    {
+        TcpControlChannel? ch = _controlChannel;
+        if (ch is not { IsConnected: true })
+        {
+            return;
+        }
+
+        try
+        {
+            await ch.SendAsync(ControlEnvelope.Create(
+                ControlMessageType.ClientTouchMode,
+                new ClientTouchModePayload { AllowTouchAsStylus = enabled })).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore transient send error
+        }
     }
 
     private async Task SendClientStatusAsync()
@@ -409,6 +537,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                 new ClientStatusPayload
                 {
                     IsTouchLocked = _touchLock.IsLocked,
+                    IsTouchAsStylusActive = IsTouchAsStylusActive,
                     DecoderBackend = _decoder.ActiveBackend,
                     WarningMessage = warning
                 })).ConfigureAwait(false);
@@ -419,22 +548,35 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
         }
     }
 
-    private async Task DisconnectCurrentSessionAsync(string reason)
+    private async Task DisconnectCurrentSessionAsync(string reason, TcpControlChannel? expectedChannel = null)
     {
-        StopVideoReceiver();
-
-        if (_controlChannel is not null)
+        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            TcpControlChannel old = _controlChannel;
-            _controlChannel = null;
-            await old.DisposeAsync().ConfigureAwait(false);
-        }
+            if (expectedChannel is not null && _controlChannel is not null && !ReferenceEquals(_controlChannel, expectedChannel))
+            {
+                return;
+            }
 
-        _state = ConnectionState.Discovering;
-        _transport = ConnectionTransportType.Unknown;
-        _latencyMs = 0;
-        _statusMessage = reason;
-        PublishState();
+            StopVideoReceiver();
+
+            if (_controlChannel is not null)
+            {
+                TcpControlChannel old = _controlChannel;
+                _controlChannel = null;
+                await old.DisposeAsync().ConfigureAwait(false);
+            }
+
+            _state = ConnectionState.Discovering;
+            _transport = ConnectionTransportType.Unknown;
+            _latencyMs = 0;
+            _statusMessage = reason;
+            PublishState();
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
     }
 
     private void PublishState()
@@ -446,6 +588,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             _mode,
             _rotation,
             _touchLock.IsLocked,
+            IsTouchAsStylusActive,
             _usingEvdev,
             _latencyMs,
             _decoder.ActiveBackend));
@@ -480,7 +623,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
         if (_connectionManagerTask is not null) { try { await _connectionManagerTask.ConfigureAwait(false); } catch { /* ignore */ } }
         if (_videoReceiveTask is not null) { try { await _videoReceiveTask.ConfigureAwait(false); } catch { /* ignore */ } }
 
-        _connectGate.Dispose();
+        _sessionGate.Dispose();
         _cts?.Dispose();
     }
 }

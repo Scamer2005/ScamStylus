@@ -360,4 +360,34 @@ public sealed class NetworkTests
         SocketTuningHelper.ConfigureLowLatencyVideoTcp(tcp.Client, 65536);
         Assert.True(tcp.Client.NoDelay);
     }
+
+    [Fact]
+    public void NetworkInterfaceClassifier_HandlesNullSubnetMaskSafely()
+    {
+        IPAddress bcast = NetworkInterfaceClassifier.ComputeBroadcastAddress(IPAddress.Parse("192.168.178.42"), null);
+        Assert.Equal(IPAddress.Broadcast, bcast);
+    }
+
+    [Fact]
+    public void ControlEnvelope_TouchAsStylusPayloads_RoundTripCleanly()
+    {
+        ControlEnvelope modeEnv = ControlEnvelope.Create(
+            ControlMessageType.ClientTouchMode,
+            new ClientTouchModePayload { AllowTouchAsStylus = true });
+
+        ControlEnvelope? decodedMode = ControlEnvelope.DeserializeEnvelope(modeEnv.SerializeEnvelope());
+        Assert.NotNull(decodedMode);
+        Assert.Equal(ControlMessageType.ClientTouchMode, decodedMode.Type);
+        Assert.True(decodedMode.DeserializePayload<ClientTouchModePayload>()?.AllowTouchAsStylus);
+
+        ControlEnvelope cfgEnv = ControlEnvelope.Create(
+            ControlMessageType.HostConfig,
+            new HostConfigUpdatePayload
+            {
+                Settings = new HostSettings { AllowTouchAsStylus = true }
+            });
+
+        ControlEnvelope? decodedCfg = ControlEnvelope.DeserializeEnvelope(cfgEnv.SerializeEnvelope());
+        Assert.True(decodedCfg?.DeserializePayload<HostConfigUpdatePayload>()?.Settings.AllowTouchAsStylus);
+    }
 }

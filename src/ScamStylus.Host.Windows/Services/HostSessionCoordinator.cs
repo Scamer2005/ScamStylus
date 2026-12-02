@@ -38,6 +38,7 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
     private bool _lastInRange;
     private bool _lastInContact;
     private bool _clientTouchLocked;
+    private bool _clientTouchAsStylus;
     private string _clientDecoderBackend = "-";
     private string? _clientWarning;
     private DateTime _lastClientActivityUtc = DateTime.MinValue;
@@ -157,6 +158,7 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
             IsPenInRange = _lastInRange,
             IsPenInContact = _lastInContact,
             IsTouchLocked = _clientTouchLocked,
+            IsTouchAsStylusActive = _settings.AllowTouchAsStylus || _clientTouchAsStylus,
             EncoderBackend = _settings.Mode == DisplayStreamMode.BlackScreenInputOnly ? "Pausiert (Black-Screen)" : _videoServer.ActiveEncoderBackend,
             DecoderBackend = _clientDecoderBackend,
             WarningMessage = warning
@@ -172,12 +174,14 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
                 TcpClient tcpClient = await _controlListener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 var channel = new TcpControlChannel(tcpClient, _loggerFactory.CreateLogger<TcpControlChannel>());
 
-                if (_activeControl is not null)
+                TcpControlChannel? previousControl = _activeControl;
+                _activeControl = channel;
+
+                if (previousControl is not null)
                 {
-                    await _activeControl.DisposeAsync().ConfigureAwait(false);
+                    await previousControl.DisposeAsync().ConfigureAwait(false);
                 }
 
-                _activeControl = channel;
                 _stylusTransport.ResetSequenceTracking();
                 _connectionState = ConnectionState.Connecting;
                 _lastClientActivityUtc = DateTime.UtcNow;
@@ -190,7 +194,11 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
                 }
 
                 channel.MessageReceived += msg => HandleControlMessage(channel, msg);
-                channel.Disconnected += _ => HandleClientDisconnected(channel);
+                channel.Disconnected += ex =>
+                {
+                    _logger.LogInformation(ex, "Control channel disconnected from {Peer}.", channel.RemoteEndPoint);
+                    HandleClientDisconnected(channel);
+                };
                 channel.StartReceiveLoop();
 
                 PublishMetrics();
@@ -256,8 +264,22 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
                 if (status is not null)
                 {
                     _clientTouchLocked = status.IsTouchLocked;
+                    _clientTouchAsStylus = status.IsTouchAsStylusActive;
                     _clientDecoderBackend = status.DecoderBackend;
                     _clientWarning = status.WarningMessage;
+                    PublishMetrics();
+                }
+                break;
+
+            case ControlMessageType.ClientTouchMode:
+                ClientTouchModePayload? touchMode = env.DeserializePayload<ClientTouchModePayload>();
+                if (touchMode is not null)
+                {
+                    lock (_stateSync)
+                    {
+                        _settings = _settings with { AllowTouchAsStylus = touchMode.AllowTouchAsStylus };
+                        _clientTouchAsStylus = touchMode.AllowTouchAsStylus;
+                    }
                     PublishMetrics();
                 }
                 break;
@@ -289,6 +311,7 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
         _lastInRange = false;
         _lastInContact = false;
         _clientTouchLocked = false;
+        _clientTouchAsStylus = false;
         _clientDecoderBackend = "-";
         _clientWarning = null;
         PublishMetrics();

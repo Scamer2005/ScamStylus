@@ -12,7 +12,8 @@ public enum ControlMessageType
     RequestKeyframe = 4,
     ClientStatus = 5,
     Heartbeat = 6,
-    Goodbye = 7
+    Goodbye = 7,
+    ClientTouchMode = 8
 }
 
 public sealed record ControlEnvelope
@@ -72,8 +73,14 @@ public sealed record HostConfigUpdatePayload
 public sealed record ClientStatusPayload
 {
     public bool IsTouchLocked { get; init; }
+    public bool IsTouchAsStylusActive { get; init; }
     public string DecoderBackend { get; init; } = "Unknown";
     public string? WarningMessage { get; init; }
+}
+
+public sealed record ClientTouchModePayload
+{
+    public bool AllowTouchAsStylus { get; init; }
 }
 
 public sealed record HeartbeatPayload

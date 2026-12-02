@@ -66,7 +66,17 @@ public static class NetworkInterfaceClassifier
     {
         var results = new List<LocalNetworkEndpointInfo>();
 
-        foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+        NetworkInterface[] nics;
+        try
+        {
+            nics = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch
+        {
+            return results;
+        }
+
+        foreach (NetworkInterface nic in nics)
         {
             if (nic.OperationalStatus != OperationalStatus.Up ||
                 nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
@@ -87,29 +97,41 @@ public static class NetworkInterfaceClassifier
 
             foreach (UnicastIPAddressInformation unicast in props.UnicastAddresses)
             {
-                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork)
+                try
                 {
-                    continue;
+                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork)
+                    {
+                        continue;
+                    }
+
+                    IPAddress ip = unicast.Address;
+                    IPAddress? mask = unicast.IPv4Mask;
+                    IPAddress broadcast = ComputeBroadcastAddress(ip, mask);
+                    ConnectionTransportType transport = ClassifyInterface(
+                        nic.Name,
+                        nic.Description,
+                        nic.NetworkInterfaceType,
+                        ip);
+
+                    results.Add(new LocalNetworkEndpointInfo(ip, broadcast, transport, nic.Name));
                 }
-
-                IPAddress ip = unicast.Address;
-                IPAddress mask = unicast.IPv4Mask;
-                IPAddress broadcast = ComputeBroadcastAddress(ip, mask);
-                ConnectionTransportType transport = ClassifyInterface(
-                    nic.Name,
-                    nic.Description,
-                    nic.NetworkInterfaceType,
-                    ip);
-
-                results.Add(new LocalNetworkEndpointInfo(ip, broadcast, transport, nic.Name));
+                catch
+                {
+                    // Skip virtual/unconfigured interfaces that throw on IPv4Mask
+                }
             }
         }
 
         return results;
     }
 
-    public static IPAddress ComputeBroadcastAddress(IPAddress address, IPAddress subnetMask)
+    public static IPAddress ComputeBroadcastAddress(IPAddress address, IPAddress? subnetMask)
     {
+        if (subnetMask is null)
+        {
+            return IPAddress.Broadcast;
+        }
+
         byte[] ipBytes = address.GetAddressBytes();
         byte[] maskBytes = subnetMask.GetAddressBytes();
 

@@ -10,8 +10,8 @@
   <Grid Background="#000000">
     <!-- Pure black #000000 surface is shown automatically when VideoSurface is hidden -->
     <LayoutTransformControl x:Name="RotationHost"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center">
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch">
       <Image x:Name="VideoSurface"
              Stretch="Uniform"
              IsVisible="True" />
@@ -34,7 +34,7 @@
           <TextBlock x:Name="HudTitle" Text="ScamStylus Client" FontWeight="Bold" FontSize="14" Foreground="#F4F4F5" />
         </StackPanel>
         <TextBlock x:Name="HudSubtitle" Text="Suche ScamStylus Host im Netzwerk..." FontSize="12" Foreground="#A1A1AA" />
-        <TextBlock x:Name="HudHint" Text="Strg+Alt+F: Minimieren · Strg+Alt+T: Touch-Sperre · Strg+Alt+Q: Beenden" FontSize="11" Foreground="#71717A" />
+        <TextBlock x:Name="HudHint" Text="Strg+Alt+F: Minimieren · Strg+Alt+T: Touch als Stift · Strg+Alt+L: Touch-Sperre · Strg+Alt+Q: Beenden" FontSize="11" Foreground="#71717A" />
       </StackPanel>
     </Border>
   </Grid>

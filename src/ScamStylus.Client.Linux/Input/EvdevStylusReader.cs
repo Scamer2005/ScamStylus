@@ -15,6 +15,8 @@ public sealed unsafe class EvdevStylusReader : IDisposable
     private int _fd = -1;
     private uint _sequence;
 
+    public bool ForwardTouchAsStylus { get; set; }
+
     public event Action<StylusPacket>? SampleReady;
     public event Action<string>? ReaderFaulted;
 
@@ -192,6 +194,8 @@ public sealed unsafe class EvdevStylusReader : IDisposable
                                         break;
                                     case LinuxEvdevInterop.BTN_TOOL_FINGER:
                                         fingerActive = pressed;
+                                        if (!pressed) { tipTouch = false; }
+                                        if (ForwardTouchAsStylus) { dirty = true; }
                                         break;
                                     case LinuxEvdevInterop.BTN_TOUCH:
                                         tipTouch = pressed;
@@ -213,27 +217,43 @@ public sealed unsafe class EvdevStylusReader : IDisposable
                                 {
                                     dirty = false;
 
-                                    // Combined touch+pen palm rejection: ignore finger-only frames
-                                    if (desc.IsCombinedTouchAndPen && (fingerActive || mtToolIsFinger) && !penInRange && !eraserActive)
+                                    bool isFingerFrame = desc.IsCombinedTouchAndPen && (fingerActive || mtToolIsFinger) && !penInRange && !eraserActive;
+                                    if (isFingerFrame && !ForwardTouchAsStylus)
                                     {
                                         break;
                                     }
 
-                                    bool inRange = penInRange || eraserActive;
-                                    bool inContact = inRange && (tipTouch || (desc.HasPressure && rawPressure > desc.AbsPressure.Minimum));
-
+                                    bool inRange;
+                                    bool inContact;
+                                    float np;
                                     StylusButtonFlags flags = StylusButtonFlags.None;
-                                    if (inRange) flags |= StylusButtonFlags.InRange;
-                                    if (inContact) flags |= StylusButtonFlags.InContact;
-                                    if (barrel1) flags |= StylusButtonFlags.Barrel1;
-                                    if (barrel2) flags |= StylusButtonFlags.Barrel2;
-                                    if (eraserActive) flags |= StylusButtonFlags.Eraser | StylusButtonFlags.Inverted;
+
+                                    if (isFingerFrame)
+                                    {
+                                        inContact = tipTouch && fingerActive;
+                                        inRange = inContact;
+                                        if (inRange) flags |= StylusButtonFlags.InRange;
+                                        if (inContact) flags |= StylusButtonFlags.InContact;
+                                        np = inContact ? 0.75f : 0.0f;
+                                    }
+                                    else
+                                    {
+                                        inRange = penInRange || eraserActive;
+                                        inContact = inRange && (tipTouch || (desc.HasPressure && rawPressure > desc.AbsPressure.Minimum));
+
+                                        if (inRange) flags |= StylusButtonFlags.InRange;
+                                        if (inContact) flags |= StylusButtonFlags.InContact;
+                                        if (barrel1) flags |= StylusButtonFlags.Barrel1;
+                                        if (barrel2) flags |= StylusButtonFlags.Barrel2;
+                                        if (eraserActive) flags |= StylusButtonFlags.Eraser | StylusButtonFlags.Inverted;
+
+                                        np = desc.HasPressure
+                                            ? StylusCoordinateMapper.NormalizeAxis(rawPressure, desc.AbsPressure.Minimum, desc.AbsPressure.Maximum)
+                                            : (inContact ? 1.0f : 0.0f);
+                                    }
 
                                     float nx = StylusCoordinateMapper.NormalizeAxis(rawX, desc.AbsX.Minimum, desc.AbsX.Maximum);
                                     float ny = StylusCoordinateMapper.NormalizeAxis(rawY, desc.AbsY.Minimum, desc.AbsY.Maximum);
-                                    float np = desc.HasPressure
-                                        ? StylusCoordinateMapper.NormalizeAxis(rawPressure, desc.AbsPressure.Minimum, desc.AbsPressure.Maximum)
-                                        : (inContact ? 1.0f : 0.0f);
 
                                     float tiltX = desc.HasTilt ? ConvertTiltToDegrees(rawTiltX, desc.AbsTiltX.Resolution) : 0f;
                                     float tiltY = desc.HasTilt ? ConvertTiltToDegrees(rawTiltY, desc.AbsTiltY.Resolution) : 0f;

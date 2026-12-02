@@ -83,7 +83,10 @@ public partial class App : Application
         var minimizeItem = new NativeMenuItem("Minimieren (Touch freigeben)");
         minimizeItem.Click += (_, _) => _canvasWindow?.MinimizeToTray();
 
-        var toggleTouchItem = new NativeMenuItem("Touch-Sperre umschalten");
+        var touchAsStylusItem = new NativeMenuItem("Touch als Stift ein/ausschalten");
+        touchAsStylusItem.Click += (_, _) => _coordinator?.ToggleTouchAsStylus();
+
+        var toggleTouchItem = new NativeMenuItem("Touch-Sperre umschalten (nur lokal)");
         toggleTouchItem.Click += (_, _) => _coordinator?.ToggleManualTouchLock();
 
         var exitItem = new NativeMenuItem("Beenden");
@@ -99,6 +102,7 @@ public partial class App : Application
         var menu = new NativeMenu();
         menu.Items.Add(showItem);
         menu.Items.Add(minimizeItem);
+        menu.Items.Add(touchAsStylusItem);
         menu.Items.Add(toggleTouchItem);
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(exitItem);

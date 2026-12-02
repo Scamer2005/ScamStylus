@@ -222,6 +222,12 @@
                     Foreground="#D4D4D8"
                     FontSize="12" />
 
+          <CheckBox IsChecked="{Binding AllowTouchAsStylus}"
+                    Content="Touch aktivieren &amp; Touch-Eingaben als Stift an Windows senden"
+                    Foreground="#38BDF8"
+                    FontWeight="SemiBold"
+                    FontSize="12" />
+
           <!-- Live Druckstufe -->
           <Border Background="#18181B" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="10" Padding="14">
             <StackPanel Spacing="10">

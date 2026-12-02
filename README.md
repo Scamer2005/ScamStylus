@@ -36,7 +36,8 @@ ScamStylus nutzt **`InjectSyntheticPointerInput` (`PT_PEN`)** über **Windows In
 ### 3. Linux-Voraussetzungen
 * Bei Installation des `.deb`-Pakets (`sudo apt install ./scamstylus-client_*.deb`) werden `udev`-Regeln (`/etc/udev/rules.d/99-scamstylus-input.rules`), XFCE-Autostart, Desktop-Verknüpfung und die native VA-API/XInput2-Bibliothek automatisch eingerichtet.
 * Falls das Tablet nach Paketinstallation neu gestartet wird (oder `sudo udevadm trigger`), stehen volle `evdev`-Subpixel-Auflösung und `EVIOCGRAB`-Touchsperre ohne Root-Rechte zur Verfügung.
-* **Notfall-Tastenkürzel am Tablet:** `Strg+Alt+T` (Touch-Sperre umschalten), `Strg+Alt+F` (in Tray minimieren & Touch freigeben), `Strg+Alt+Q` (beenden).
+* **Tastenkürzel & Touch-als-Stift am Tablet:** `Strg+Alt+T` (Touch aktivieren & als Stifteingabe senden ein/aus), `Strg+Alt+L` (Touch-Sperre lokal umschalten), `Strg+Alt+F` (in Tray minimieren & Touch freigeben), `Strg+Alt+Q` (beenden).
+* **Windows-Firewall-Hinweis:** Stelle sicher, dass unter Windows die Ports UDP `48100`/`48102` und TCP `48101`/`48103` für `ScamStylus.Host.exe` (auch für *Öffentliche Netzwerke*) freigegeben sind.
 
 ### 4. Lenovo Miix 320 & WLAN-Latenz-Optimierungen
 * **Hardware-VA-API (Cherry Trail):** Der Intel Atom x5-Z8350 (HD Graphics 400) benötigt unter Linux Mint den Legacy-Treiber **`i965-va-driver`** (wird vom `.deb` empfohlen und beim Start über `LIBVA_DRIVER_NAME=i965` automatisch gewählt). Prüfe auf dem Tablet mit `vainfo`, ob H.264-Decoding aktiv ist.

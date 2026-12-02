@@ -18,6 +18,7 @@ public partial class CanvasWindow : Window
     private int _bitmapW;
     private int _bitmapH;
     private DispatcherTimer? _hudHideTimer;
+    private bool _touchContactActive;
 
     public bool AllowClose { get; set; }
     public event Action? ExitRequested;
@@ -52,6 +53,7 @@ public partial class CanvasWindow : Window
         PointerMoved += OnCanvasPointerEvent;
         PointerPressed += OnCanvasPointerEvent;
         PointerReleased += OnCanvasPointerEvent;
+        PointerCaptureLost += OnCanvasPointerCaptureLost;
         KeyDown += OnCanvasKeyDown;
     }
 
@@ -96,6 +98,12 @@ public partial class CanvasWindow : Window
                 e.Handled = true;
                 break;
             case Key.T:
+                _coordinator?.ToggleTouchAsStylus();
+                StatusHud.IsVisible = true;
+                _hudHideTimer?.Start();
+                e.Handled = true;
+                break;
+            case Key.L:
                 _coordinator?.ToggleManualTouchLock();
                 StatusHud.IsVisible = true;
                 _hudHideTimer?.Start();
@@ -109,46 +117,99 @@ public partial class CanvasWindow : Window
         }
     }
 
+    private void OnCanvasPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_coordinator is not null && _touchContactActive)
+        {
+            _touchContactActive = false;
+            _coordinator.SendFallbackPointerSample(0.5f, 0.5f, 0f, 0f, 0f, StylusButtonFlags.None, isTouchInput: true);
+        }
+    }
+
     private void OnCanvasPointerEvent(object? sender, PointerEventArgs e)
     {
-        if (_coordinator is null || _coordinator.IsUsingEvdevStylus)
+        if (_coordinator is null)
         {
             return;
         }
 
         PointerPoint point = e.GetCurrentPoint(this);
-        if (point.Pointer.Type != PointerType.Pen)
-        {
-            // Ignore non-pen finger touch in fallback mode too
-            return;
-        }
+        PointerType pType = point.Pointer.Type;
+        PointerPointProperties props = point.Properties;
 
         double w = Math.Max(1, Bounds.Width);
         double h = Math.Max(1, Bounds.Height);
-        float nx = (float)(point.Position.X / w);
-        float ny = (float)(point.Position.Y / h);
+        float nx = Math.Clamp((float)(point.Position.X / w), 0f, 1f);
+        float ny = Math.Clamp((float)(point.Position.Y / h), 0f, 1f);
 
-        PointerPointProperties props = point.Properties;
-        StylusButtonFlags flags = StylusButtonFlags.InRange;
-        if (props.IsLeftButtonPressed || props.Pressure > 0f)
+        if (pType == PointerType.Pen)
         {
-            flags |= StylusButtonFlags.InContact;
-        }
-        if (props.IsBarrelButtonPressed)
-        {
-            flags |= StylusButtonFlags.Barrel1;
-        }
-        if (props.IsEraser)
-        {
-            flags |= StylusButtonFlags.Eraser | StylusButtonFlags.Inverted;
+            if (_coordinator.IsUsingEvdevStylus)
+            {
+                return;
+            }
+
+            StylusButtonFlags penFlags = StylusButtonFlags.InRange;
+            if (props.IsLeftButtonPressed || props.Pressure > 0f)
+            {
+                penFlags |= StylusButtonFlags.InContact;
+            }
+            if (props.IsBarrelButtonPressed)
+            {
+                penFlags |= StylusButtonFlags.Barrel1;
+            }
+            if (props.IsEraser)
+            {
+                penFlags |= StylusButtonFlags.Eraser | StylusButtonFlags.Inverted;
+            }
+
+            _coordinator.SendFallbackPointerSample(
+                nx, ny,
+                props.Pressure,
+                props.XTilt,
+                props.YTilt,
+                penFlags,
+                isTouchInput: false);
+            return;
         }
 
-        _coordinator.SendFallbackPointerSample(
-            nx, ny,
-            props.Pressure,
-            props.XTilt,
-            props.YTilt,
-            flags);
+        if (!_coordinator.IsTouchAsStylusActive)
+        {
+            return;
+        }
+
+        bool isTouchOrPressedMouse = pType == PointerType.Touch || pType == PointerType.Mouse;
+        if (!isTouchOrPressedMouse)
+        {
+            return;
+        }
+
+        bool isRelease = e.RoutedEvent == PointerReleasedEvent;
+        bool isPress = e.RoutedEvent == PointerPressedEvent;
+        bool inContact = !isRelease && (props.IsLeftButtonPressed || (pType == PointerType.Touch && (isPress || _touchContactActive)));
+
+        if (isRelease)
+        {
+            if (!_touchContactActive && pType == PointerType.Mouse)
+            {
+                return;
+            }
+            _touchContactActive = false;
+            _coordinator.SendFallbackPointerSample(nx, ny, 0f, 0f, 0f, StylusButtonFlags.None, isTouchInput: true);
+            return;
+        }
+
+        if (inContact)
+        {
+            _touchContactActive = true;
+            float touchPressure = props.Pressure > 0.01f ? props.Pressure : 0.75f;
+            _coordinator.SendFallbackPointerSample(
+                nx, ny,
+                touchPressure,
+                0f, 0f,
+                StylusButtonFlags.InRange | StylusButtonFlags.InContact,
+                isTouchInput: true);
+        }
     }
 
     private void OnCoordinatorStateChanged(ClientUiState state)
@@ -171,7 +232,11 @@ public partial class CanvasWindow : Window
                 : SolidColorBrush.Parse("#F59E0B");
 
             string modeLabel = isBlack ? "Black-Screen (Nur Eingabe)" : "Display-Spiegelung";
-            string lockLabel = state.IsTouchLocked ? "Touch gesperrt" : "Touch entsperrt";
+            string lockLabel = state.IsTouchAsStylusActive
+                ? "Touch aktiv (als Stift)"
+                : state.IsTouchLocked
+                    ? "Touch gesperrt"
+                    : "Touch entsperrt";
             HudTitle.Text = $"ScamStylus Client · {state.StatusMessage}";
             HudSubtitle.Text = state.ConnectionState == ConnectionState.Connected
                 ? $"{modeLabel} · {lockLabel} · {state.LatencyMs:F1} ms · {state.DecoderBackend}"

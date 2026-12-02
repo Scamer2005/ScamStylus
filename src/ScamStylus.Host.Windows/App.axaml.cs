@@ -85,6 +85,9 @@ public partial class App : Application
         var blackItem = new NativeMenuItem("Black-Screen-Modus (Nur Eingabe)");
         blackItem.Click += (_, _) => _viewModel?.SetMode(DisplayStreamMode.BlackScreenInputOnly);
 
+        var touchStylusItem = new NativeMenuItem("Touch als Stift ein/ausschalten");
+        touchStylusItem.Click += (_, _) => _viewModel?.ToggleTouchAsStylus();
+
         var exitItem = new NativeMenuItem("Beenden");
         exitItem.Click += (_, _) =>
         {
@@ -100,6 +103,7 @@ public partial class App : Application
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(mirrorItem);
         menu.Items.Add(blackItem);
+        menu.Items.Add(touchStylusItem);
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(exitItem);
 

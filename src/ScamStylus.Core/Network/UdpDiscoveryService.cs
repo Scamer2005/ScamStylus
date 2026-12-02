@@ -300,18 +300,25 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
 
     public static ConnectionTransportType ResolveTransportForRemoteIp(IPAddress remoteAddress)
     {
-        byte[] remoteBytes = remoteAddress.GetAddressBytes();
-        if (remoteBytes.Length == 4 && remoteBytes[0] == 172 && remoteBytes[1] == 31 && remoteBytes[2] == 66)
+        try
         {
-            return ConnectionTransportType.UsbNetwork;
-        }
-
-        foreach (LocalNetworkEndpointInfo local in NetworkInterfaceClassifier.GetActiveIpv4Endpoints())
-        {
-            if (local.BroadcastAddress.Equals(NetworkInterfaceClassifier.ComputeBroadcastAddress(remoteAddress, IPAddress.Parse("255.255.255.0"))))
+            byte[] remoteBytes = remoteAddress.GetAddressBytes();
+            if (remoteBytes.Length == 4 && remoteBytes[0] == 172 && remoteBytes[1] == 31 && remoteBytes[2] == 66)
             {
-                return local.TransportType;
+                return ConnectionTransportType.UsbNetwork;
             }
+
+            foreach (LocalNetworkEndpointInfo local in NetworkInterfaceClassifier.GetActiveIpv4Endpoints())
+            {
+                if (local.BroadcastAddress.Equals(NetworkInterfaceClassifier.ComputeBroadcastAddress(remoteAddress, IPAddress.Parse("255.255.255.0"))))
+                {
+                    return local.TransportType;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back safely so control channel message handling cannot crash
         }
 
         return ConnectionTransportType.Unknown;
