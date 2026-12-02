@@ -21,7 +21,9 @@ public sealed record ClientUiState(
     bool IsTouchAsStylusActive,
     bool UsingEvdevStylus,
     double LatencyMs,
-    string DecoderBackend);
+    string DecoderBackend,
+    bool HasVideoFrames,
+    string VideoStatus);
 
 public sealed class ClientSessionCoordinator : IAsyncDisposable
 {
@@ -60,12 +62,15 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
     private StylusButtonFlags _lastSentStylusFlags;
     private int _screenW = 1920;
     private int _screenH = 1080;
+    private bool _hasVideoFrames;
+    private string _videoStatus = "Warte auf Host...";
 
     public event Action<ClientUiState>? StateChanged;
     public event Action<DecodedFrame>? FrameDecoded;
 
     public bool IsUsingEvdevStylus => _usingEvdev;
     public bool IsTouchAsStylusActive => _allowTouchAsStylus && _canvasActive;
+    public DisplayStreamMode StreamMode => _mode;
 
     public ClientSessionCoordinator(ILoggerFactory loggerFactory)
     {
@@ -90,7 +95,16 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             _latencyMs = rtt;
             PublishState();
         };
-        _decoder.FrameDecoded += frame => FrameDecoded?.Invoke(frame);
+        _decoder.FrameDecoded += frame =>
+        {
+            if (!_hasVideoFrames)
+            {
+                _hasVideoFrames = true;
+                _videoStatus = $"Video {frame.Width}×{frame.Height}";
+                PublishState();
+            }
+            FrameDecoded?.Invoke(frame);
+        };
     }
 
     public void SetScreenSize(int width, int height)
@@ -435,6 +449,8 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
 
                 SocketTuningHelper.ConfigureLowLatencyVideoTcp(client.Client, bufferBytes: 65536);
                 _logger.LogInformation("Connected to video stream {Host}:{Port}.", hostAddress, videoPort);
+                _videoStatus = "Stream verbunden · Warte auf Keyframe...";
+                PublishState();
                 NetworkStream stream = client.GetStream();
 
                 while (!ct.IsCancellationRequested && _state == ConnectionState.Connected)
@@ -455,6 +471,7 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
                     if (header.FrameType == VideoFrameType.StreamPaused)
                     {
                         _mode = DisplayStreamMode.BlackScreenInputOnly;
+                        _videoStatus = "Black-Screen-Modus";
                         PublishState();
                         continue;
                     }
@@ -471,6 +488,9 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                _hasVideoFrames = false;
+                _videoStatus = $"Video-Stream-Fehler ({ex.GetType().Name})";
+                PublishState();
                 _logger.LogWarning(ex, "Video receive connection to {Host}:{Port} failed or closed; retrying...", hostAddress, videoPort);
             }
             finally
@@ -570,6 +590,8 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             _state = ConnectionState.Discovering;
             _transport = ConnectionTransportType.Unknown;
             _latencyMs = 0;
+            _hasVideoFrames = false;
+            _videoStatus = "Getrennt";
             _statusMessage = reason;
             PublishState();
         }
@@ -591,7 +613,9 @@ public sealed class ClientSessionCoordinator : IAsyncDisposable
             IsTouchAsStylusActive,
             _usingEvdev,
             _latencyMs,
-            _decoder.ActiveBackend));
+            _decoder.ActiveBackend,
+            _hasVideoFrames,
+            _videoStatus));
     }
 
     public async ValueTask DisposeAsync()

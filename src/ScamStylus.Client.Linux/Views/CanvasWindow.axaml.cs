@@ -231,7 +231,7 @@ public partial class CanvasWindow : Window
                 ? SolidColorBrush.Parse("#22C55E")
                 : SolidColorBrush.Parse("#F59E0B");
 
-            string modeLabel = isBlack ? "Black-Screen (Nur Eingabe)" : "Display-Spiegelung";
+            string modeLabel = isBlack ? "Black-Screen (Nur Eingabe)" : state.VideoStatus;
             string lockLabel = state.IsTouchAsStylusActive
                 ? "Touch aktiv (als Stift)"
                 : state.IsTouchLocked
@@ -243,7 +243,7 @@ public partial class CanvasWindow : Window
                 : $"{state.StatusMessage} · {lockLabel}";
 
             StatusHud.IsVisible = true;
-            if (state.ConnectionState == ConnectionState.Connected)
+            if (state.ConnectionState == ConnectionState.Connected && (state.HasVideoFrames || isBlack))
             {
                 _hudHideTimer?.Start();
             }
@@ -258,9 +258,14 @@ public partial class CanvasWindow : Window
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (!VideoSurface.IsVisible)
+            if (_coordinator?.StreamMode == DisplayStreamMode.BlackScreenInputOnly)
             {
                 return;
+            }
+
+            if (!VideoSurface.IsVisible)
+            {
+                VideoSurface.IsVisible = true;
             }
 
             if (_bitmap is null || _bitmapW != frame.Width || _bitmapH != frame.Height)
@@ -293,6 +298,7 @@ public partial class CanvasWindow : Window
             }
 
             VideoSurface.InvalidateVisual();
+            RotationHost.InvalidateVisual();
         }, DispatcherPriority.Render);
     }
 }

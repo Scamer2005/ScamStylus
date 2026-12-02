@@ -28,6 +28,9 @@ public sealed unsafe class FfmpegVaapiDecoder : IDisposable
     private CancellationTokenSource? _ffmpegCts;
     private int _expectedWidth = 1920;
     private int _expectedHeight = 1080;
+    private int _consecutiveErrors;
+    private bool _vaapiDisabledByError;
+    private bool _loggedFirstFrame;
 
     public string ActiveBackend { get; private set; } = "Nicht initialisiert";
     public event Action<DecodedFrame>? FrameDecoded;
@@ -37,23 +40,25 @@ public sealed unsafe class FfmpegVaapiDecoder : IDisposable
         _logger = logger;
     }
 
-    public void Initialize(int initialWidth, int initialHeight)
+    public void Initialize(int initialWidth, int initialHeight, bool preferVaapi = true)
     {
         lock (_sync)
         {
             DisposeDecoderLocked();
-            _bufferWidth = Math.Max(640, initialWidth);
-            _bufferHeight = Math.Max(360, initialHeight);
-            _expectedWidth = _bufferWidth;
-            _expectedHeight = _bufferHeight;
+            _bufferWidth = Math.Max(1920, initialWidth);
+            _bufferHeight = Math.Max(1080, initialHeight);
+            _expectedWidth = Math.Max(640, initialWidth);
+            _expectedHeight = Math.Max(360, initialHeight);
             _pixelBuffer = new byte[_bufferWidth * _bufferHeight * 4];
+            _consecutiveErrors = 0;
+            _loggedFirstFrame = false;
 
             if (LinuxNativeBridge.IsAvailable)
             {
                 byte[] backendBytes = new byte[64];
                 fixed (byte* pBackend = backendBytes)
                 {
-                    _nativeHandle = LinuxNativeBridge.DecoderCreate(1, pBackend, backendBytes.Length);
+                    _nativeHandle = LinuxNativeBridge.DecoderCreate(preferVaapi && !_vaapiDisabledByError ? 1 : 0, pBackend, backendBytes.Length);
                 }
 
                 if (_nativeHandle != 0)
@@ -109,7 +114,14 @@ public sealed unsafe class FfmpegVaapiDecoder : IDisposable
 
                     if (rc == 2 && outW > 0 && outH > 0)
                     {
+                        _consecutiveErrors = 0;
                         ActiveBackend = isVaapi != 0 ? "FFmpeg VA-API (HW)" : "FFmpeg H.264 (CPU)";
+                        if (!_loggedFirstFrame)
+                        {
+                            _loggedFirstFrame = true;
+                            _logger.LogInformation("First video frame decoded: {W}x{H} ({Backend})", outW, outH, ActiveBackend);
+                        }
+
                         int tightStride = outW * 4;
                         byte[] copy = new byte[tightStride * outH];
                         for (int y = 0; y < outH; y++)
@@ -117,6 +129,19 @@ public sealed unsafe class FfmpegVaapiDecoder : IDisposable
                             Buffer.BlockCopy(_pixelBuffer, y * stride, copy, y * tightStride, tightStride);
                         }
                         frameToEmit = new DecodedFrame(copy, outW, outH, tightStride, ActiveBackend);
+                    }
+                    else if (rc < 0)
+                    {
+                        _consecutiveErrors++;
+                        _logger.LogWarning("Native decoder returned {Rc} (len={Len}, backend={Backend}).",
+                            rc, annexBBytes.Length, ActiveBackend);
+
+                        if (!_vaapiDisabledByError && _consecutiveErrors >= 3 && ActiveBackend.Contains("VA-API", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _logger.LogWarning("VA-API decode failed repeatedly; falling back to pure CPU H.264 decoder.");
+                            _vaapiDisabledByError = true;
+                            Initialize(_bufferWidth, _bufferHeight, preferVaapi: false);
+                        }
                     }
                 }
             }
@@ -152,7 +177,7 @@ public sealed unsafe class FfmpegVaapiDecoder : IDisposable
         {
             if (_nativeHandle != 0 || _ffmpegProcess is not null)
             {
-                Initialize(_bufferWidth, _bufferHeight);
+                Initialize(_bufferWidth, _bufferHeight, preferVaapi: !_vaapiDisabledByError);
             }
         }
     }

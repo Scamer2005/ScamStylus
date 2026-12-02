@@ -44,6 +44,7 @@ public sealed class VideoStreamServer : IAsyncDisposable
     public double CurrentFps { get; private set; }
     public double CurrentBitrateMbps { get; private set; }
     public string ActiveEncoderBackend => _encoder.BackendName;
+    public string? LastError => _capturer.LastError ?? _encoder.LastError;
 
     public VideoStreamServer(
         ILogger<VideoStreamServer> logger,

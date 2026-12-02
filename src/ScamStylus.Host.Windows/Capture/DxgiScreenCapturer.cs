@@ -41,6 +41,7 @@ public sealed class DxgiScreenCapturer : IDisposable
     public int Width => _width;
     public int Height => _height;
     public ID3D11Device? Device => _device;
+    public string? LastError { get; private set; }
 
     public DxgiScreenCapturer(ILogger<DxgiScreenCapturer> logger)
     {
@@ -116,6 +117,7 @@ public sealed class DxgiScreenCapturer : IDisposable
                     _height = targetHeight > 0 ? Math.Max(2, Math.Min(_srcHeight, targetHeight) & ~1) : _srcHeight;
 
                     CreateNv12TargetsLocked();
+                    LastError = null;
                     _logger.LogInformation("DXGI Desktop Duplication initialized for {DeviceName} ({SrcW}x{SrcH} -> {DstW}x{DstH}).",
                         monitorDeviceName, _srcWidth, _srcHeight, _width, _height);
                     return true;
@@ -123,6 +125,7 @@ public sealed class DxgiScreenCapturer : IDisposable
             }
             catch (Exception ex)
             {
+                LastError = $"DXGI Capture Fehler: {ex.Message}";
                 _logger.LogWarning(ex, "DXGI Desktop Duplication initialization failed for {DeviceName}.", monitorDeviceName);
                 CleanupLocked();
                 return false;
@@ -176,32 +179,41 @@ public sealed class DxgiScreenCapturer : IDisposable
 
                 if (_videoDevice is not null && _videoContext is not null && _videoProcessor is not null && _vpEnumerator is not null && _vpOutputView is not null)
                 {
-                    var inputViewDesc = new VideoProcessorInputViewDescription
+                    try
                     {
-                        FourCC = 0,
-                        ViewDimension = VideoProcessorInputViewDimension.Texture2D,
-                        Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 }
-                    };
+                        var inputViewDesc = new VideoProcessorInputViewDescription
+                        {
+                            FourCC = 0,
+                            ViewDimension = VideoProcessorInputViewDimension.Texture2D,
+                            Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 }
+                        };
 
-                    using ID3D11VideoProcessorInputView inputView =
-                        _videoDevice.CreateVideoProcessorInputView(desktopTex, _vpEnumerator, inputViewDesc);
+                        using ID3D11VideoProcessorInputView inputView =
+                            _videoDevice.CreateVideoProcessorInputView(desktopTex, _vpEnumerator, inputViewDesc);
 
-                    var stream = new VideoProcessorStream
+                        var stream = new VideoProcessorStream
+                        {
+                            Enable = true,
+                            OutputIndex = 0,
+                            InputFrameOrField = 0,
+                            PastFrames = 0,
+                            FutureFrames = 0,
+                            InputSurface = inputView
+                        };
+
+                        var srcRect = new Vortice.RawRect(0, 0, _srcWidth, _srcHeight);
+                        var dstRect = new Vortice.RawRect(0, 0, _width, _height);
+                        _videoContext.VideoProcessorSetStreamSourceRect(_videoProcessor, 0, true, srcRect);
+                        _videoContext.VideoProcessorSetStreamDestRect(_videoProcessor, 0, true, dstRect);
+                        _videoContext.VideoProcessorSetOutputTargetRect(_videoProcessor, true, dstRect);
+                        _videoContext.VideoProcessorBlt(_videoProcessor, _vpOutputView, 0, 1, [stream]);
+                    }
+                    catch (Exception ex)
                     {
-                        Enable = true,
-                        OutputIndex = 0,
-                        InputFrameOrField = 0,
-                        PastFrames = 0,
-                        FutureFrames = 0,
-                        InputSurface = inputView
-                    };
-
-                    var srcRect = new Vortice.RawRect(0, 0, _srcWidth, _srcHeight);
-                    var dstRect = new Vortice.RawRect(0, 0, _width, _height);
-                    _videoContext.VideoProcessorSetStreamSourceRect(_videoProcessor, 0, true, srcRect);
-                    _videoContext.VideoProcessorSetStreamDestRect(_videoProcessor, 0, true, dstRect);
-                    _videoContext.VideoProcessorSetOutputTargetRect(_videoProcessor, true, dstRect);
-                    _videoContext.VideoProcessorBlt(_videoProcessor, _vpOutputView, 0, 1, [stream]);
+                        _logger.LogWarning(ex, "GPU VideoProcessorBlt failed; disabling GPU color-convert and falling back to CPU NV12.");
+                        DisableVideoProcessorLocked();
+                        ConvertBgraTextureToNv12CpuFallbackLocked(desktopTex);
+                    }
                 }
                 else
                 {
@@ -339,17 +351,22 @@ public sealed class DxgiScreenCapturer : IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "D3D11 VideoProcessor unavailable; using CPU BGRA->NV12 fallback.");
-            _vpOutputView?.Dispose();
-            _videoProcessor?.Dispose();
-            _vpEnumerator?.Dispose();
-            _videoContext?.Dispose();
-            _videoDevice?.Dispose();
-            _vpOutputView = null;
-            _videoProcessor = null;
-            _vpEnumerator = null;
-            _videoContext = null;
-            _videoDevice = null;
+            DisableVideoProcessorLocked();
         }
+    }
+
+    private void DisableVideoProcessorLocked()
+    {
+        _vpOutputView?.Dispose();
+        _videoProcessor?.Dispose();
+        _vpEnumerator?.Dispose();
+        _videoContext?.Dispose();
+        _videoDevice?.Dispose();
+        _vpOutputView = null;
+        _videoProcessor = null;
+        _vpEnumerator = null;
+        _videoContext = null;
+        _videoDevice = null;
     }
 
     private void ConvertBgraTextureToNv12CpuFallbackLocked(ID3D11Texture2D desktopTex)

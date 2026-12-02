@@ -137,7 +137,7 @@ public sealed class HostSessionCoordinator : IAsyncDisposable
         MonitorInfo mon = GetSelectedMonitor();
         string? warning = _penInjector.IsElevatedWarningActive
             ? "Das aktive Zielfenster läuft mit Administratorrechten (UIPI). Starte ScamStylus Host bei Bedarf ebenfalls als Administrator."
-            : _clientWarning;
+            : _videoServer.LastError ?? _clientWarning;
 
         return new SessionMetrics
         {

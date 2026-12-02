@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using SharpGen.Runtime;
@@ -5,6 +6,7 @@ using Vortice.Direct3D11;
 using Vortice.MediaFoundation;
 using Vortice.Multimedia;
 using static Vortice.MediaFoundation.MediaFactory;
+using ResultCode = Vortice.MediaFoundation.ResultCode;
 
 namespace ScamStylus.Host.Windows.Capture;
 
@@ -12,10 +14,13 @@ public readonly record struct EncodedH264Frame(byte[] AnnexBData, bool IsKeyfram
 
 /// <summary>
 /// Hardware-accelerated Media Foundation H.264 encoder (Intel QSV / NVIDIA NVENC / AMD AMF)
-/// with automatic fallback to Windows inbox software H.264 MFT.
+/// with automatic fallback to Windows inbox software H.264 MFT, non-blocking async event pumping,
+/// and MF_E_TRANSFORM_STREAM_CHANGE handling.
 /// </summary>
 public sealed class MfH264Encoder : IDisposable
 {
+    private const int MfEventFlagNoWait = 1;
+
     private static readonly Guid CodecApiLowLatencyMode = new("9C27891A-ED7A-40E1-88E8-B22727A024EE");
     private static readonly Guid CodecApiRateControlMode = new("1C0608E9-370C-4710-8A58-CB6181C42423");
     private static readonly Guid CodecApiMeanBitRate = new("F7222374-2144-4815-B550-A37F8E12EE52");
@@ -34,6 +39,9 @@ public sealed class MfH264Encoder : IDisposable
     private bool _isAsyncMft;
     private bool _isHardwareMft;
     private bool _forceNextKeyframe = true;
+    private int _pendingNeedInput;
+    private int _pendingHaveOutput;
+    private int _consecutiveHwErrors;
     private int _width;
     private int _height;
     private int _fps;
@@ -42,6 +50,7 @@ public sealed class MfH264Encoder : IDisposable
     private long _frameDuration100Ns;
 
     public string BackendName { get; private set; } = "Nicht initialisiert";
+    public string? LastError { get; private set; }
     public bool IsInitialized => _mft is not null;
 
     public MfH264Encoder(ILogger<MfH264Encoder> logger)
@@ -67,6 +76,10 @@ public sealed class MfH264Encoder : IDisposable
             _sampleTime100Ns = 0;
             _frameDuration100Ns = 10_000_000L / _fps;
             _forceNextKeyframe = true;
+            _pendingNeedInput = 0;
+            _pendingHaveOutput = 0;
+            _consecutiveHwErrors = 0;
+            LastError = null;
 
             try
             {
@@ -83,12 +96,14 @@ public sealed class MfH264Encoder : IDisposable
                     return true;
                 }
 
+                LastError = "Kein nutzbarer Windows Media Foundation H.264-Encoder gefunden.";
                 _logger.LogError("No usable Media Foundation H.264 encoder MFT found.");
                 CleanupLocked();
                 return false;
             }
             catch (Exception ex)
             {
+                LastError = $"H.264 Encoder Init fehlgeschlagen: {ex.Message}";
                 _logger.LogError(ex, "Media Foundation H.264 initialization failed.");
                 CleanupLocked();
                 return false;
@@ -123,7 +138,21 @@ public sealed class MfH264Encoder : IDisposable
 
                 if (_isAsyncMft && _eventGen is not null)
                 {
-                    WaitForEventLocked(MediaEventTypes.TransformNeedInput, timeoutMs: 250);
+                    PumpAsyncEventsLocked();
+                    if (_pendingNeedInput == 0)
+                    {
+                        if (!WaitForPendingCounterLocked(ref _pendingNeedInput, timeoutMs: 80))
+                        {
+                            // Try draining any already-queued output before giving up this tick
+                            if (_pendingHaveOutput > 0)
+                            {
+                                _pendingHaveOutput--;
+                                return DrainOutputSampleLocked();
+                            }
+                            return null;
+                        }
+                    }
+                    _pendingNeedInput = Math.Max(0, _pendingNeedInput - 1);
                 }
 
                 using IMFSample inputSample = CreateInputSampleLocked(gpuNv12Texture, cpuNv12Provider);
@@ -135,19 +164,70 @@ public sealed class MfH264Encoder : IDisposable
 
                 if (_isAsyncMft && _eventGen is not null)
                 {
-                    if (!WaitForEventLocked(MediaEventTypes.TransformHaveOutput, timeoutMs: 250))
+                    if (!WaitForPendingCounterLocked(ref _pendingHaveOutput, timeoutMs: 250))
                     {
                         return null;
                     }
+                    _pendingHaveOutput = Math.Max(0, _pendingHaveOutput - 1);
                 }
 
-                return DrainOutputSampleLocked();
+                EncodedH264Frame? result = DrainOutputSampleLocked();
+                if (result is not null)
+                {
+                    _consecutiveHwErrors = 0;
+                    LastError = null;
+                }
+                return result;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "EncodeFrame transient error.");
+                _logger.LogWarning(ex, "EncodeFrame error on {Backend}.", BackendName);
+                LastError = $"H.264 Encode Fehler: {ex.Message}";
+
+                if (_isHardwareMft && ++_consecutiveHwErrors >= 3)
+                {
+                    _logger.LogWarning("Hardware H.264 MFT failed 3 times consecutively; switching to Software H.264 MFT.");
+                    SwitchToSoftwareFallbackLocked();
+                }
+
                 return null;
             }
+        }
+    }
+
+    private void SwitchToSoftwareFallbackLocked()
+    {
+        int w = _width;
+        int h = _height;
+        int fps = _fps;
+        int bps = _bitrateBps;
+
+        CleanupLocked();
+
+        try
+        {
+            MFStartup();
+            _mfStarted = true;
+            _width = w;
+            _height = h;
+            _fps = fps;
+            _bitrateBps = bps;
+            _sampleTime100Ns = 0;
+            _frameDuration100Ns = 10_000_000L / Math.Max(1, _fps);
+            _forceNextKeyframe = true;
+            _pendingNeedInput = 0;
+            _pendingHaveOutput = 0;
+
+            if (TryInitializeEncoderLocked(null, hardware: false))
+            {
+                LastError = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            LastError = $"Software H.264 Fallback fehlgeschlagen: {ex.Message}";
+            _logger.LogError(ex, "Software H.264 fallback initialization failed.");
+            CleanupLocked();
         }
     }
 
@@ -224,6 +304,8 @@ public sealed class MfH264Encoder : IDisposable
                     _isAsyncMft = isAsync;
                     _isHardwareMft = hardware;
                     _eventGen = isAsync ? candidate.QueryInterfaceOrNull<IMFMediaEventGenerator>() : null;
+                    _pendingNeedInput = 0;
+                    _pendingHaveOutput = 0;
 
                     string? friendly = null;
                     try
@@ -242,7 +324,7 @@ public sealed class MfH264Encoder : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(ex, "MFT encoder candidate failed setup (hardware={Hardware}).", hardware);
+                    _logger.LogWarning(ex, "MFT encoder candidate failed setup (hardware={Hardware}).", hardware);
                     candidate?.Dispose();
                     _dxgiManager?.Dispose();
                     _dxgiManager = null;
@@ -262,15 +344,39 @@ public sealed class MfH264Encoder : IDisposable
 
     private void ConfigureMediaTypes(IMFTransform mft)
     {
-        using IMFMediaType outType = MFCreateMediaType();
-        outType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
-        outType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264);
-        outType.Set(MediaTypeAttributeKeys.AvgBitrate, _bitrateBps);
-        outType.Set(MediaTypeAttributeKeys.InterlaceMode, (int)VideoInterlaceMode.Progressive);
-        outType.Set(MediaTypeAttributeKeys.Mpeg2Profile, 77); // Main profile
-        MFSetAttributeSize(outType, MediaTypeAttributeKeys.FrameSize, (uint)_width, (uint)_height);
-        MFSetAttributeRatio(outType, MediaTypeAttributeKeys.FrameRate, (uint)_fps, 1);
-        mft.SetOutputType(0, outType, 0);
+        Exception? lastOutEx = null;
+        int[] profiles = [66, 77, 0]; // Baseline (0 B-frames), Main, or encoder default
+        bool outConfigured = false;
+
+        foreach (int profile in profiles)
+        {
+            try
+            {
+                using IMFMediaType outType = MFCreateMediaType();
+                outType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
+                outType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264);
+                outType.Set(MediaTypeAttributeKeys.AvgBitrate, _bitrateBps);
+                outType.Set(MediaTypeAttributeKeys.InterlaceMode, (int)VideoInterlaceMode.Progressive);
+                if (profile > 0)
+                {
+                    outType.Set(MediaTypeAttributeKeys.Mpeg2Profile, profile);
+                }
+                MFSetAttributeSize(outType, MediaTypeAttributeKeys.FrameSize, (uint)_width, (uint)_height);
+                MFSetAttributeRatio(outType, MediaTypeAttributeKeys.FrameRate, (uint)_fps, 1);
+                mft.SetOutputType(0, outType, 0);
+                outConfigured = true;
+                break;
+            }
+            catch (Exception ex)
+            {
+                lastOutEx = ex;
+            }
+        }
+
+        if (!outConfigured && lastOutEx is not null)
+        {
+            throw lastOutEx;
+        }
 
         using IMFMediaType inType = MFCreateMediaType();
         inType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
@@ -290,9 +396,9 @@ public sealed class MfH264Encoder : IDisposable
                 try
                 {
                     SetCodecVariantBool(codecApi, CodecApiLowLatencyMode, true);
-                    SetCodecVariantUInt32(codecApi, CodecApiDefaultBPictureCount, 0); // Zero B-frames = zero reorder delay
-                    SetCodecVariantUInt32(codecApi, CodecApiQualityVsSpeed, 0);        // 0 = maximum encoder speed
-                    SetCodecVariantUInt32(codecApi, CodecApiRateControlMode, 0);      // CBR
+                    SetCodecVariantUInt32(codecApi, CodecApiDefaultBPictureCount, 0);
+                    SetCodecVariantUInt32(codecApi, CodecApiQualityVsSpeed, 0);
+                    SetCodecVariantUInt32(codecApi, CodecApiRateControlMode, 0);
                     SetCodecVariantUInt32(codecApi, CodecApiMeanBitRate, (uint)_bitrateBps);
                     SetCodecVariantUInt32(codecApi, CodecApiGopSize, (uint)(_fps * 2));
                 }
@@ -339,7 +445,7 @@ public sealed class MfH264Encoder : IDisposable
     {
         codecApi = null;
         Guid iid = typeof(ICodecAPI).GUID;
-        int hr = Marshal.QueryInterface(mft.NativePointer, ref iid, out nint pApi);
+        int hr = Marshal.QueryInterface(mft.NativePointer, in iid, out nint pApi);
         if (hr != 0 || pApi == 0)
         {
             return false;
@@ -395,87 +501,129 @@ public sealed class MfH264Encoder : IDisposable
             return null;
         }
 
-        OutputStreamInfo streamInfo = _mft.GetOutputStreamInfo(0);
-        var streamFlags = (OutputStreamInfoFlags)streamInfo.Flags;
-        bool mftProvidesSamples = (streamFlags & (OutputStreamInfoFlags.OutputStreamProvidesSamples | OutputStreamInfoFlags.OutputStreamCanProvideSamples)) != 0;
-
-        IMFSample? ownedSample = null;
-        if (!mftProvidesSamples)
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            ownedSample = MFCreateSample();
-            using IMFMediaBuffer outBuf = MFCreateMemoryBuffer(Math.Max(streamInfo.Size, _width * _height));
-            ownedSample.AddBuffer(outBuf);
-        }
+            OutputStreamInfo streamInfo = _mft.GetOutputStreamInfo(0);
+            var streamFlags = (OutputStreamInfoFlags)streamInfo.Flags;
+            bool mftProvidesSamples = (streamFlags & (OutputStreamInfoFlags.OutputStreamProvidesSamples | OutputStreamInfoFlags.OutputStreamCanProvideSamples)) != 0;
 
-        var outputBuffer = new OutputDataBuffer
-        {
-            StreamID = 0,
-            Sample = ownedSample
-        };
-
-        try
-        {
-            Result hr = _mft.ProcessOutput(ProcessOutputFlags.None, 1, ref outputBuffer, out _);
-            if (hr.Failure)
+            IMFSample? ownedSample = null;
+            if (!mftProvidesSamples)
             {
-                return null;
+                ownedSample = MFCreateSample();
+                using IMFMediaBuffer outBuf = MFCreateMemoryBuffer(Math.Max(streamInfo.Size, _width * _height));
+                ownedSample.AddBuffer(outBuf);
             }
 
-            IMFSample? resultSample = outputBuffer.Sample;
-            if (resultSample is null)
+            var outputBuffer = new OutputDataBuffer
             {
-                return null;
-            }
+                StreamID = 0,
+                Sample = ownedSample
+            };
 
-            using IMFMediaBuffer contiguous = resultSample.ConvertToContiguousBuffer();
-            contiguous.Lock(out nint ptr, out _, out int currentLength);
             try
             {
-                if (currentLength <= 0)
+                Result hr = _mft.ProcessOutput(ProcessOutputFlags.None, 1, ref outputBuffer, out _);
+                if (hr == ResultCode.TransformStreamChange)
+                {
+                    using IMFMediaType updatedType = _mft.GetOutputAvailableType(0, 0);
+                    _mft.SetOutputType(0, updatedType, 0);
+                    continue;
+                }
+
+                if (hr == ResultCode.TransformNeedMoreInput)
                 {
                     return null;
                 }
 
-                byte[] data = new byte[currentLength];
-                Marshal.Copy(ptr, data, 0, currentLength);
-                bool isKeyframe = IsH264Keyframe(data) ||
-                                  (resultSample.GetUInt32(SampleAttributeKeys.CleanPoint, out uint clean).Success && clean != 0);
+                if (hr.Failure)
+                {
+                    _logger.LogDebug("MFT ProcessOutput returned {Hr}", hr);
+                    return null;
+                }
 
-                return new EncodedH264Frame(data, isKeyframe);
+                IMFSample? resultSample = outputBuffer.Sample;
+                if (resultSample is null)
+                {
+                    return null;
+                }
+
+                using IMFMediaBuffer contiguous = resultSample.ConvertToContiguousBuffer();
+                contiguous.Lock(out nint ptr, out _, out int currentLength);
+                try
+                {
+                    if (currentLength <= 0)
+                    {
+                        return null;
+                    }
+
+                    byte[] data = new byte[currentLength];
+                    Marshal.Copy(ptr, data, 0, currentLength);
+                    bool isKeyframe = IsH264Keyframe(data) ||
+                                      (resultSample.GetUInt32(SampleAttributeKeys.CleanPoint, out uint clean).Success && clean != 0);
+
+                    return new EncodedH264Frame(data, isKeyframe);
+                }
+                finally
+                {
+                    contiguous.Unlock();
+                }
             }
             finally
             {
-                contiguous.Unlock();
+                outputBuffer.Sample?.Dispose();
+                if (!ReferenceEquals(outputBuffer.Sample, ownedSample))
+                {
+                    ownedSample?.Dispose();
+                }
             }
         }
-        finally
+
+        return null;
+    }
+
+    private void PumpAsyncEventsLocked()
+    {
+        if (_eventGen is null)
         {
-            outputBuffer.Sample?.Dispose();
-            if (!ReferenceEquals(outputBuffer.Sample, ownedSample))
+            return;
+        }
+
+        for (int i = 0; i < 16; i++)
+        {
+            try
             {
-                ownedSample?.Dispose();
+                using IMFMediaEvent ev = _eventGen.GetEvent(MfEventFlagNoWait);
+                if (ev.EventType == MediaEventTypes.TransformNeedInput)
+                {
+                    _pendingNeedInput++;
+                }
+                else if (ev.EventType == MediaEventTypes.TransformHaveOutput)
+                {
+                    _pendingHaveOutput++;
+                }
+            }
+            catch (SharpGenException ex) when (ex.ResultCode == ResultCode.NoEventsAvailable)
+            {
+                break;
             }
         }
     }
 
-    private bool WaitForEventLocked(MediaEventTypes targetType, int timeoutMs)
+    private bool WaitForPendingCounterLocked(ref int counter, int timeoutMs)
     {
-        if (_eventGen is null)
+        long deadline = Stopwatch.GetTimestamp() + (timeoutMs * Stopwatch.Frequency / 1000);
+        while (counter <= 0 && Stopwatch.GetTimestamp() < deadline)
         {
-            return false;
-        }
-
-        long deadline = System.Diagnostics.Stopwatch.GetTimestamp() + (timeoutMs * System.Diagnostics.Stopwatch.Frequency / 1000);
-        while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
-        {
-            using IMFMediaEvent ev = _eventGen.GetEvent(0);
-            if (ev.EventType == targetType)
+            PumpAsyncEventsLocked();
+            if (counter > 0)
             {
                 return true;
             }
+            Thread.Sleep(1);
         }
 
-        return false;
+        return counter > 0;
     }
 
     private static bool IsH264Keyframe(ReadOnlySpan<byte> annexB)
@@ -570,6 +718,8 @@ public sealed class MfH264Encoder : IDisposable
         _eventGen = null;
         _mft = null;
         _dxgiManager = null;
+        _pendingNeedInput = 0;
+        _pendingHaveOutput = 0;
 
         if (_mfStarted)
         {
